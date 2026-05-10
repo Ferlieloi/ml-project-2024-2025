@@ -91,7 +91,6 @@ def evaluate(
         for agent in env.agent_iter():
             obs, reward, termination, truncation, info = env.last()
             step_count += 1
-
             # Accumulate rewards for all agents
             for a in env.agents:
                 rewards[a] += env.rewards[a]

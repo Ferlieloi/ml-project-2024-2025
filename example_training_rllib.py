@@ -37,11 +37,30 @@ class CustomWrapper(BaseWrapper):
     # Wrapper are useful to inject state pre-processing or feature that does not need to be learned by the agent
 
     def observation_space(self, agent: AgentID) -> gymnasium.spaces.Space:
-        return  spaces.flatten_space(super().observation_space(agent))
+        space = super().observation_space(agent)
+
+        # If the env is returning pixels, convert the flattened space to float32.
+        if isinstance(space, gymnasium.spaces.Box) and space.dtype == np.uint8:
+            flat_size = int(np.prod(space.shape))
+            return gymnasium.spaces.Box(
+                low=0.0,
+                high=1.0,
+                shape=(flat_size,),
+                dtype=np.float32,
+            )
+
+        return spaces.flatten_space(space)
 
     def observe(self, agent: AgentID) -> ObsType | None:
         obs = super().observe(agent)
-        flat_obs = obs.flatten()
+        if obs is None:
+            return None
+
+        flat_obs = obs.flatten().astype(np.float32)
+        # Normalize pixel observations so Torch gets float input instead of Byte input.
+        if flat_obs.max() > 1.0:
+            flat_obs = flat_obs / 255.0
+
         return flat_obs
 
 
@@ -57,7 +76,11 @@ class CustomPredictFunction(Callable):
 
     def __call__(self, observation, agent, *args, **kwargs):
         rl_module = self.modules[agent]
-        fwd_ins = {"obs": torch.Tensor(observation).unsqueeze(0)}
+        obs = np.asarray(observation, dtype=np.float32)
+        if obs.max() > 1.0:
+            obs = obs / 255.0
+
+        fwd_ins = {"obs": torch.Tensor(obs).unsqueeze(0)}
         fwd_outputs = rl_module.forward_inference(fwd_ins)
         action_dist_class = rl_module.get_inference_action_dist_cls()
         action_dist = action_dist_class.from_logits(
@@ -140,15 +163,13 @@ def training(env, checkpoint_path, max_iterations = 500):
                 f"'{path_to_checkpoint}'."
             )
 
-
-
 if __name__ == "__main__":
 
     num_agents = 1
-    visual_observation = False
+    visual_observation = True
 
     # Create the PettingZoo environment for training
-    env = create_environment(num_agents=num_agents, visual_observation=visual_observation)
+    env = create_environment(num_agents=num_agents, visual_observation=visual_observation, resize_dim=(15, 10), frame_stack=2)
     env = CustomWrapper(env)
 
     # Running training routine

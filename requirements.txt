@@ -1,5 +1,8 @@
 pettingzoo[butterfly]
 torch
+torchvision
+matplotlib
+tqdm
 numpy
 pygame
 ray[rllib]
