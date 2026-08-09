@@ -8,8 +8,9 @@ from pettingzoo.utils.env import AgentID, ObsType
 import os
 import numpy as np
 import torch
-from vision_model import load_vision_model, predict_heatmap, extract_player_state, fuse_agent_features
+from vision_model import load_vision_model, predict_heatmap, extract_player_state
 from ray.rllib.core.rl_module import MultiRLModule
+from zombie_features import build_features, detect_zombies
 
 ENV_SETTINGS = {
     "visual_observation": True,  # Set to True if using visual observations
@@ -35,37 +36,17 @@ class CustomWrapper(BaseWrapper):
         self.vision_model = load_vision_model(checkpoint_path)
         self.vision_model.to(self.device)
         self.vision_model.eval()
-        ys, xs = np.meshgrid(
-            np.arange(self.IMG_SIZE),
-            np.arange(self.IMG_SIZE),
-            indexing="ij"
-        )
 
-        cx, cy = self.IMG_SIZE // 2, self.IMG_SIZE // 2
-
-        self.dx = xs - cx
-        self.dy = ys - cy
-
-        self.dist = np.sqrt(self.dx**2 + self.dy**2) + 1e-8
-
-        # Static distance prior
-        sigma = self.IMG_SIZE / 3
-        self.distance_channel = np.exp(-(self.dist ** 2) / (2 * sigma ** 2))
+        from bounding_box_model import ZombieBoundingBoxModel
+        self.bbox_model = ZombieBoundingBoxModel(checkpoint_path=os.path.join(current_dir, "models", "low_res_few_zombies_phase5_STN_True.pt"), device=self.device)
+        self.bbox_model.model.eval()
 
     def observation_space(self, agent: AgentID) -> gymnasium.spaces.Space:
-
-            spatial_size = (
-                self.CHANNELS *
-                self.IMG_SIZE *
-                self.IMG_SIZE
-            )
-
-            total_size = spatial_size + 8
 
             return gymnasium.spaces.Box(
                 low=-1,
                 high=1,
-                shape=(total_size,),
+                shape=(14,),
                 dtype=np.float32
             )
 
@@ -75,27 +56,17 @@ class CustomWrapper(BaseWrapper):
                 super().unwrapped,
                 agent
             )
-            states = np.concatenate([
-                player_state[0],
-                player_state[1]
-            ]).astype(np.float32)
-            heatmap = predict_heatmap(
-                self.vision_model,
-                obs.reshape(64, 64)
-            ).astype(np.float32)
+            if isinstance(player_state, tuple):
+                me_state, team_state = player_state
+                states = np.concatenate([me_state, team_state]).astype(np.float32)
+            else:
+                states = np.asarray(player_state, dtype=np.float32)
+
+            image = obs.reshape(64, 64)
+            centers = detect_zombies(image, self.bbox_model)
             heading_x = states[2]
             heading_y = states[3]
-            alignment_channel = (self.dx * heading_x + self.dy * heading_y) / self.dist
-            alignment_channel = alignment_channel.astype(np.float32)
-            alignment_channel = np.maximum(alignment_channel, 0.0)
-            distance_channel = self.distance_channel
-            spatial = np.stack([heatmap, alignment_channel, distance_channel], axis=0)
-            spatial_flat = spatial.flatten()
-            final_obs = np.concatenate([
-                spatial_flat,
-                states
-            ]).astype(np.float32)
-            return final_obs
+            return build_features(centers, heading_x, heading_y)
 
 
 

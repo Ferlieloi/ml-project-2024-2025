@@ -249,7 +249,7 @@ def evaluate_bboxes_vs_centers(model, checkpoint_path, data_path, device=None, n
 
 if __name__ == "__main__":
 
-    distortion_level = 5
+    distortion_level = 0
     """
     evaluate_bboxes_vs_centers(
         model = SmallUNet(in_channels=1, out_channels=1, base_channels=32),
