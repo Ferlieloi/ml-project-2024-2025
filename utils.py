@@ -11,18 +11,9 @@ logger = logging.getLogger("ml-project")
 
 
 def sprite_to_image_points(archer_center, zombie_centers, crop_size=512, resize_dim=(40,40)):
-    """
-    Convert sprite world centers to image pixel coords in resized agent-centered crop.
-
-    - archer_center, zombie_centers: (x,y) in same world coordinates as rect.center
-    - crop_size: width==height of agent-centered visual crop (PettingZoo visual obs is 512)
-    - resize_dim: (W,H) of the model input
-    Returns: list of (x_img, y_img) in resized image pixels (W,H)
-    """
     W, H = resize_dim
     half = crop_size / 2.0
     mapped = []
-    mapped_flipped = []
     ax, ay = archer_center.rect.topleft
 
     for (zx, zy) in zombie_centers:
@@ -34,8 +25,8 @@ def sprite_to_image_points(archer_center, zombie_centers, crop_size=512, resize_
             continue
 
         # map to crop pixels (origin top-left)
-        x_crop = dx + half        # 0..crop_size
-        y_crop = dy + half        # 0..crop_size
+        x_crop = dx + half
+        y_crop = dy + half
 
         # scale to resized image
         x_img = x_crop * (W / crop_size)
@@ -106,24 +97,12 @@ def create_environment(
     return env
 
 def collect_zombie_detection_data_fixed_zombies(env_visual, num_episodes = 500, max_cycles = 2500, seed = 42, path = None, max_zombies = 4, distortion = None, resize_dim = (40, 40)):
-    """
-    Collect data for training a zombie detection model.
-
-    Args:
-        env_visual: The visual environment to collect data from
-        num_episodes: Number of episodes to run for data collection
-        max_cycles: Maximum steps per episode
-        seed: Random seed for reproducibility
-        distortion: Optional distortion function to apply to observations
-        resize_dim: Tuple (width, height) to resize visual observations
-    Returns:
-        A list of (observation, heatmap) pairs for training
-    """
     np.random.seed(seed)
 
     actions = env_visual.action_space("archer_0")  # Sample a random action to initialize the environment
     observations = []
     heatmaps = []
+    points_list = []
     for episode in range(num_episodes):
         env_visual.reset(seed=seed + episode)  
         for step in range(max_cycles):
@@ -137,7 +116,15 @@ def collect_zombie_detection_data_fixed_zombies(env_visual, num_episodes = 500, 
                 archer_sprites = list(env_visual.unwrapped.archer_list)
                 if not archer_sprites:
                     continue
-                archer_center = archer_sprites[0]
+                    
+                # Use the active agent's archer sprite
+                current_agent = env_visual.agent_selection
+                try:
+                    agent_idx = int(current_agent.split("_")[1])
+                    archer_center = archer_sprites[agent_idx]
+                except (IndexError, ValueError):
+                    archer_center = archer_sprites[0]
+
                 zombie_centers = [z.rect.center for z in env_visual.unwrapped.zombie_list]
 
                 points = sprite_to_image_points(
@@ -149,16 +136,18 @@ def collect_zombie_detection_data_fixed_zombies(env_visual, num_episodes = 500, 
                 heatmap = points_to_heatmap(points, image_size=resize_dim, sigma_frac=0.04)
                 heatmaps.append(heatmap)
                 observations.append(np.array(obs_visual, copy=True))
+                points_list.append(points)
             
             action = actions.sample()  # Sample a random action
             env_visual.step(action)  # Step the visual environment
 
-    return {"obs": observations, "heatmaps": heatmaps, "extras": (seed, num_episodes, max_zombies, distortion)}
+    return {"obs": observations, "heatmaps": heatmaps, "centers": points_list}
 
 def collect_zombie_detection_data(num_episodes = 50, num_episodes_env = 10, max_cycles = 2500, seed = 42, distortion = None, num_agents = 1, zombie_range = (2, 10), path = None, resize_dim = (40, 40)):
     np.random.seed(seed)
     final_observations = []
     final_heatmaps = []
+    final_points = []
     extras = []
 
     for _ in tqdm(range(num_episodes)):
@@ -167,12 +156,14 @@ def collect_zombie_detection_data(num_episodes = 50, num_episodes_env = 10, max_
         result = collect_zombie_detection_data_fixed_zombies(env_visual = env_visual, num_episodes = num_episodes_env, max_cycles = max_cycles, seed = seed, max_zombies = zombies, distortion = distortion, resize_dim = resize_dim)
         final_observations.extend(result["obs"])
         final_heatmaps.extend(result["heatmaps"])
-        extras.append(result["extras"])
+        final_points.extend(result["centers"])
+
 
     save_dict = {
         "images": np.array(final_observations),
         "heatmaps": np.array(final_heatmaps),
-        "extras": extras
+        "centers": np.array(final_points, dtype=object),
+        "extras": extras,
     }
 
     if path:
@@ -194,5 +185,3 @@ def points_to_heatmap(points, image_size, sigma_frac= 0.04):
         gaussian = np.exp(-dist_sq / (2 * sigma ** 2))
         heatmap = np.maximum(heatmap, gaussian)
     return heatmap
-
-

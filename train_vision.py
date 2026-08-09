@@ -6,28 +6,28 @@ from torch.utils.data import Dataset, DataLoader, Subset
 import numpy as np
 import os
 from tqdm import tqdm
-
+from vision_model import SmallUNet, STNDetector
 def apply_distortions(img: np.ndarray, heatmap: np.ndarray, level: int) -> tuple[np.ndarray, np.ndarray]:
     if level >= 1:
         img = add_stars(img)
-    if level >= 2:
-        img = add_clouds(img)
-    if level >= 3:
-        img = color_shift(img)
     if level >= 4:
         img = corrupt_zombie_pixels(img, heatmap)
+    if level >= 3:
+        img = color_shift(img)
+    if level >= 2:
+        img = add_clouds(img)
     if level >= 5:
         img = add_waves(img)
     return img, heatmap
 
-def add_stars(img, density=0.01):
+def add_stars(img, density=(0.01, 0.05)):
     noisy = img.copy()
-    num_stars = int(density * img.size)
+    num_stars = int(np.random.uniform(*density) * img.size)
     coords = [np.random.randint(0, d, num_stars) for d in img.shape[:2]]
     noisy[coords[0], coords[1]] = 1.0
     return noisy
 
-def add_clouds(img, num_clouds=3, max_radius=50):
+def add_clouds(img, num_clouds=3, max_radius=20):
     out = img.copy()
     H, W = img.shape[:2]
 
@@ -53,7 +53,7 @@ def add_clouds(img, num_clouds=3, max_radius=50):
     return out
 
 def color_shift(img):
-    gamma = np.random.uniform(0.5, 1.8)
+    gamma = np.random.uniform(0.3, 1.3)
     return np.clip(img ** gamma, 0, 1)
 
 def corrupt_zombie_pixels(img, heatmap, corruption_rate=0.3):
@@ -66,10 +66,12 @@ def corrupt_zombie_pixels(img, heatmap, corruption_rate=0.3):
         out[chosen[:, 0], chosen[:, 1]] = np.random.uniform(0, 1, n)
     return out
 
-def add_waves(img, amplitude=4, frequency=0.05):
+def add_waves(img, amplitude=(0, 4), frequency=(0.05, 0.15)):
     H, W = img.shape[:2]
     map_x = np.tile(np.arange(W), (H, 1)).astype(np.float32)
     map_y = np.tile(np.arange(H), (W, 1)).T.astype(np.float32)
+    amplitude = np.random.uniform(*amplitude)
+    frequency = np.random.uniform(*frequency)
     map_x += amplitude * np.sin(2 * np.pi * frequency * map_y)
     return cv2.remap(img, map_x, map_y, cv2.INTER_LINEAR)
 
@@ -103,265 +105,6 @@ class KAZDetectionDataset(Dataset):
         heatmap_tensor = torch.from_numpy(heatmap).float().unsqueeze(0)  # shape (1, H, W)
 
         return image_tensor, heatmap_tensor
-    
-class SpatialTransformerNetwork(nn.Module):
-    def __init__(self, in_channels: int = 1, input_hw: tuple[int, int] = (64, 64)):
-        super().__init__()
-        H, W = input_hw
- 
-        self.localization = nn.Sequential(
-            nn.Conv2d(in_channels, 16, kernel_size=7, padding=3), 
-            nn.InstanceNorm2d(16),                                  
-            nn.ReLU(inplace=True),
-            nn.MaxPool2d(2),                                      
- 
-            nn.Conv2d(16, 32, kernel_size=5, padding=2),
-            nn.InstanceNorm2d(32),
-            nn.ReLU(inplace=True),
-            nn.MaxPool2d(2),                                       
- 
-            nn.Conv2d(32, 32, kernel_size=3, padding=1),
-            nn.ReLU(inplace=True),
-            nn.AdaptiveAvgPool2d((4, 4)),                           
-        )
- 
-        self.fc_loc = nn.Sequential(
-            nn.Linear(32 * 4 * 4, 64),
-            nn.ReLU(inplace=True),
-            nn.Dropout(0.3),
-            nn.Linear(64, 6),
-        )
- 
-        nn.init.zeros_(self.fc_loc[-1].weight)
-        self.fc_loc[-1].bias.data.copy_(
-            torch.tensor([1, 0, 0,  
-                          0, 1, 0],  
-                         dtype=torch.float)
-        )
- 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        xs  = self.localization(x)             
-        xs  = xs.flatten(1)                    
-        theta = self.fc_loc(xs)               
-        theta = theta.view(-1, 2, 3)          
- 
-        grid = F.affine_grid(theta, x.size(), align_corners=False)
-        x    = F.grid_sample(x, grid, align_corners=False,
-                             padding_mode="reflection")
-        return x
-    
-class STNDetector(nn.Module):
-    def __init__(self, base_model, in_channels=1, input=(64, 64)):
-        super().__init__()
-        self.stn = SpatialTransformerNetwork(in_channels, input)  # learns to correct waves
-        self.detector = base_model
-
-    def forward(self, x):
-        x = self.stn(x)       # geometric correction
-        return self.detector(x)
-    
-class ResidualConvBlock(nn.Module):
-    def __init__(self, in_channels, out_channels):
-        super().__init__()
-
-        self.conv1 = nn.Conv2d(
-            in_channels,
-            out_channels,
-            kernel_size=3,
-            padding=1,
-            bias=False
-        )
-
-        self.bn1 = nn.BatchNorm2d(out_channels)
-
-        self.conv2 = nn.Conv2d(
-            out_channels,
-            out_channels,
-            kernel_size=3,
-            padding=1,
-            bias=False
-        )
-
-        self.bn2 = nn.BatchNorm2d(out_channels)
-
-        self.relu = nn.ReLU(inplace=True)
-
-        # Residual projection if channels change
-        self.residual = None
-        if in_channels != out_channels:
-            self.residual = nn.Sequential(
-                nn.Conv2d(
-                    in_channels,
-                    out_channels,
-                    kernel_size=1,
-                    bias=False
-                ),
-                nn.BatchNorm2d(out_channels)
-            )
-
-    def forward(self, x):
-        identity = x
-
-        x = self.conv1(x)
-        x = self.bn1(x)
-        x = self.relu(x)
-
-        x = self.conv2(x)
-        x = self.bn2(x)
-
-        if self.residual is not None:
-            identity = self.residual(identity)
-
-        x = x + identity
-        x = self.relu(x)
-
-        return x
-
-
-class DownBlock(nn.Module):
-    """
-    Conv block + stride-2 downsample
-    """
-    def __init__(self, in_channels, out_channels):
-        super().__init__()
-
-        self.block = ResidualConvBlock(in_channels, out_channels)
-
-        self.pool = nn.MaxPool2d(2)
-
-    def forward(self, x):
-        features = self.block(x)
-        down = self.pool(features)
-        return features, down
-
-
-class UpBlock(nn.Module):
-    def __init__(self, in_channels, skip_channels, out_channels):
-        super().__init__()
-
-        self.up = nn.Sequential(
-            nn.Upsample(
-                scale_factor=2,
-                mode="bilinear",
-                align_corners=False
-            ),
-            nn.Conv2d(
-                in_channels,
-                out_channels,
-                kernel_size=1
-            )
-        )
-
-        self.block = ResidualConvBlock(
-            out_channels + skip_channels,
-            out_channels
-        )
-
-    def forward(self, x, skip):
-        x = self.up(x)
-
-        # Handle odd sizes
-        if x.shape[-2:] != skip.shape[-2:]:
-            x = F.interpolate(
-                x,
-                size=skip.shape[-2:],
-                mode="bilinear",
-                align_corners=False
-            )
-
-        x = torch.cat([x, skip], dim=1)
-
-        x = self.block(x)
-
-        return x
-
-
-
-class SmallUNet(nn.Module):
-    """
-    Small U-Net-like encoder-decoder for heatmap prediction.
-
-    Input:
-        [B, 1, H, W]
-
-    Output:
-        [B, 1, H, W]
-    """
-
-    def __init__(self, in_channels=1, out_channels=1, base_channels=32, final_activation="sigmoid"):
-        super().__init__()
-
-        # -----------------
-        # Encoder
-        # -----------------
-        self.down1 = DownBlock(in_channels, base_channels)
-        self.down2 = DownBlock(base_channels, base_channels * 2)
-        self.down3 = DownBlock(base_channels * 2, base_channels * 4)
-        self.down4 = DownBlock(base_channels * 4, base_channels * 8)
-
-        # Bottleneck
-        self.bottleneck = nn.Sequential(
-            ResidualConvBlock(base_channels * 8, base_channels * 16),
-            nn.Dropout2d(0.3),
-            ResidualConvBlock(base_channels * 16, base_channels * 16),
-        )
-
-        # -----------------
-        # Decoder
-        # -----------------
-        self.up4 = UpBlock(
-            base_channels * 16,
-            base_channels * 8,
-            base_channels * 8
-        )
-
-        self.up3 = UpBlock(
-            base_channels * 8,
-            base_channels * 4,
-            base_channels * 4
-        )
-
-        self.up2 = UpBlock(
-            base_channels * 4,
-            base_channels * 2,
-            base_channels * 2
-        )
-
-        self.up1 = UpBlock(
-            base_channels * 2,
-            base_channels,
-            base_channels
-        )
-
-        # Final heatmap prediction
-        self.final_conv = nn.Conv2d(
-            base_channels,
-            out_channels,
-            kernel_size=1
-        )
-        self.final_activation = final_activation
-
-    def forward(self, x):
-        # Encoder
-        s1, x = self.down1(x)
-        s2, x = self.down2(x)
-        s3, x = self.down3(x)
-        s4, x = self.down4(x)
-
-        # Bottleneck
-        x = self.bottleneck(x)
-
-        # Decoder
-        x = self.up4(x, s4)
-        x = self.up3(x, s3)
-        x = self.up2(x, s2)
-        x = self.up1(x, s1)
-
-        # Final heatmap
-        x = self.final_conv(x)
-        if self.final_activation == "sigmoid":
-            x = torch.sigmoid(x)
-        return x
     
 class WeightedMSELoss(nn.Module):
     def __init__(self, pos_weight=10.0, player_weight=8.0, resize_dim=(128, 128), original_dim=(512, 512), archer_sprite_size=32):
@@ -452,17 +195,17 @@ def progressive_training(data_path, output_dir, batch_size, use_stn, training_st
     if training_steps is None:
             training_steps = [
             dict(level=0, prob=0.0,  epochs=15, lr=1e-3,
-                 name="phase0_clean"),
+                 name="phase0"),
             dict(level=1, prob=0.6,  epochs=8,  lr=5e-4,
-                 name="phase1_stars"),
+                 name="phase1"),
             dict(level=2, prob=0.7,  epochs=8,  lr=3e-4,
-                 name="phase2_clouds"),
+                 name="phase2"),
             dict(level=3, prob=0.8,  epochs=8,  lr=2e-4,
-                 name="phase3_color"),
+                 name="phase3"),
             dict(level=4, prob=0.9,  epochs=8,  lr=1e-4,
-                 name="phase4_corrupt"),
+                 name="phase4"),
             dict(level=5, prob=1.0,  epochs=10, lr=5e-5,
-                 name="phase5_waves"),
+                 name="phase5"),
             ]
     ds = np.load(data_path)
     H, W = ds["images"].shape[1], ds["images"].shape[2]
@@ -488,7 +231,7 @@ def progressive_training(data_path, output_dir, batch_size, use_stn, training_st
         train_dataset = Subset(dataset, indices[:n_train])
         val_dataset = Subset(dataset, indices[n_train:])
         train_loader = DataLoader(train_dataset, batch_size=batch_size, shuffle=True, pin_memory=True)
-        val_loader = DataLoader(val_dataset, batch_size=batch_size, pin_memory=True)  # using same data for val for simplicity
+        val_loader = DataLoader(val_dataset, batch_size=batch_size, pin_memory=True)
         save_path = os.path.join(output_dir, f"{dataset_name}_{phase['name']}_STN_{use_stn}.pt")
         train_model(name = dataset_name, model=model, train_loader=train_loader, val_loader=val_loader, num_epochs=phase["epochs"], device=device, criterion=criterion, phase_name=phase["name"], save_path=save_path, lr=phase["lr"])
 
@@ -521,9 +264,6 @@ def evaluate_model_by_distortion(model, model_name, data_path, device, criterion
 
         subset_indices = indices[start:end]
 
-        # -------------------------
-        # Dataset WITH distortions
-        # -------------------------
         distorted_dataset = KAZDetectionDataset(
             data_path=data_path,
             distortion_level=level,
@@ -608,20 +348,39 @@ def progressive_testing(data_path, model_path):
 if __name__ == "__main__":
     train = False
     if train:
-        progressive_training("datasets/low_res_few_zombies.npz", output_dir="models", batch_size=32, use_stn=False, training_steps=None)
-        progressive_training("datasets/low_res_few_zombies.npz", output_dir="models", batch_size=32, use_stn=True, training_steps=None)
+        progressive_training("datasets_2agents/low_res_few_zombies.npz", output_dir="models_2agents", batch_size=32, use_stn=False, training_steps=None)
+        progressive_training("datasets_2agents/low_res_few_zombies.npz", output_dir="models_2agents", batch_size=32, use_stn=True, training_steps=None)
     else:
+        model_path_part_1 = "models_2agents/low_res_few_zombies_phase"
+        model_path_part_2 = "_STN_False.pt"
+
+        all_results = {}
         for i in range(0, 6):
-            print(f"\nTesting on distortion level {i} for model trained on low_res_few_zombies:")
-            results = progressive_testing("datasets/low_res_many_zombies.npz", f"models/low_res_few_zombies_phase{i}_clean_low_res_few_zombies_STN_False.pt")
+            print(f"\nEvaluating model: {model_path_part_1}{i}{model_path_part_2}")
+            results = progressive_testing("datasets_2agents/low_res_many_zombies.npz", f"{model_path_part_1}{i}{model_path_part_2}")
+            all_results[f"{model_path_part_1}{i}{model_path_part_2}"] = results
             for level, metrics in results.items():
                 print(
                     f"============================================"
-                    f"Model: low_res_few_zombies_phase{i}_clean_low_res_few_zombies_STN_False.pt | "
+                    f"Model: {model_path_part_1}{i}{model_path_part_2} | "
                     f"Distortion Level {level} | "
                     f"MSE: {metrics['mse']:.6f} | "
                     f"MAE: {metrics['mae']:.6f}"
                     f"============================================"
                 )
+        best_model_for_each_level = {}
+        for level in range(6):
+            best_mse = float("inf")
+            best_model = None
+            for i in range(6):
+                model_name = f"{model_path_part_1}{i}{model_path_part_2}"
+                mse = all_results[model_name][level]["mse"]
+                if mse < best_mse:
+                    best_mse = mse
+                    best_model = model_name
+            best_model_for_each_level[level] = (best_model, best_mse)
+        print("\nBest model for each distortion level:")
+        for level, (model_name, mse) in best_model_for_each_level.items():
+            print(f"Level {level}: {model_name} with MSE {mse:.6f}")
 
 

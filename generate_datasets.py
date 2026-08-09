@@ -11,8 +11,8 @@ class DatasetConfig:
     resize_dim: tuple[int, int]
     zombie_range: tuple[int, int]
     sigma_fraction: float
-    num_episodes: int = 600
-    num_episodes_env: int = 6
+    num_episodes: int = 60
+    num_episodes_env: int = 3
     max_cycles: int = 600
     num_agents: int = 1
     description: str = ""
@@ -20,11 +20,14 @@ class DatasetConfig:
 # Each config yields roughly num_episodes * num_episodes_env * (max_cycles / 20) samples
 DATASET_CONFIGS = [
     DatasetConfig(
-        name="low_res_few_zombies",
+        name="low_res_few_examples",
         resize_dim=(64, 64),
         zombie_range=(2, 4),
         sigma_fraction=0.06,
+        num_episodes=5,
+        num_episodes_env=2,
         description="Low resolution, sparse zombies — easier detection task",
+        num_agents=2,
     ),
     DatasetConfig(
         name="low_res_many_zombies",
@@ -32,7 +35,16 @@ DATASET_CONFIGS = [
         zombie_range=(4, 10),
         sigma_fraction=0.06,
         description="Low resolution, dense zombies — tests crowded scene handling",
-    )]
+        num_agents=2,
+    ),
+    DatasetConfig(
+        name="low_res_few_zombies",
+        resize_dim=(64, 64),
+        zombie_range=(2, 4),
+        sigma_fraction=0.06,
+        description="Low resolution, sparse zombies — easier detection task",
+        num_agents=2,
+    ),]
 
 """
 DatasetConfig(
@@ -74,18 +86,7 @@ def collect_all_datasets(
     seed: int = 42,
     overwrite: bool = False,
 ) -> dict[str, str]:
-    """
-    Run data collection for each config and save datasets to disk.
 
-    Args:
-        configs:    List of DatasetConfig objects to run.
-        output_dir: Directory to save .npz files into.
-        seed:       Base random seed (each config gets seed + index so they differ).
-        overwrite:  If False, skip configs whose output file already exists.
-
-    Returns:
-        Dict mapping config name -> saved file path.
-    """
     os.makedirs(output_dir, exist_ok=True)
     saved_paths = {}
 
@@ -128,17 +129,25 @@ def collect_all_datasets(
             sigma_fraction=cfg.sigma_fraction,
         )
 
-        filtered_images, filtered_heatmaps = filter_empty_samples(
-        images=result["images"],
-        heatmaps=heatmaps,
-        keep_empty_fraction=0.7,  # keep only 70% of empty samples
+        filtered_images, filtered_heatmaps, final_indices = filter_empty_samples(
+            images=result["images"],
+            heatmaps=heatmaps,
+            keep_empty_fraction=0.7,  # keep only 70% of empty samples
         )
+
+        save_kwargs = {
+            "images": filtered_images,
+            "heatmaps": filtered_heatmaps,
+            "config": np.array([str(asdict(cfg))]),
+        }
+
+        if "centers" in result:
+            centers = np.array(result["centers"], dtype=object)
+            save_kwargs["centers"] = centers[final_indices]
 
         np.savez_compressed(
             out_path,
-            images=filtered_images,
-            heatmaps=filtered_heatmaps,
-            config=np.array([str(asdict(cfg))]),
+            **save_kwargs,
         )
 
         n = len(result["images"])
@@ -149,18 +158,8 @@ def collect_all_datasets(
     return saved_paths
 
 
-def _recompute_heatmaps(
-    raw_heatmaps: np.ndarray,
-    images: np.ndarray,
-    resize_dim: tuple[int, int],
-    sigma_fraction: float,
-) -> np.ndarray:
-    """
-    Re-derive heatmaps from peak locations using the correct sigma_fraction.
-    Works by finding the peak pixel in each stored heatmap and regenerating.
-    This is a lightweight workaround since collect_zombie_detection_data 
-    doesn't expose raw point coords in its return value.
-    """
+def _recompute_heatmaps(raw_heatmaps: np.ndarray, images: np.ndarray, resize_dim: tuple[int, int], sigma_fraction: float) -> np.ndarray:
+
     sigma = sigma_fraction * min(resize_dim)
     W, H = resize_dim
     xs, ys = np.meshgrid(np.arange(W), np.arange(H))
@@ -177,23 +176,8 @@ def _recompute_heatmaps(
 
     return new_heatmaps
 
-def filter_empty_samples(
-    images: np.ndarray,
-    heatmaps: np.ndarray,
-    keep_empty_fraction: float = 0.2,
-):
-    """
-    Keep all samples containing zombies, but only retain a fraction
-    of empty samples.
+def filter_empty_samples(images: np.ndarray, heatmaps: np.ndarray, keep_empty_fraction: float = 0.2):
 
-    Args:
-        images: ndarray of shape (N, H, W)
-        heatmaps: ndarray of shape (N, H, W)
-        keep_empty_fraction: fraction of empty samples to keep
-
-    Returns:
-        filtered_images, filtered_heatmaps
-    """
     rng = np.random.default_rng()
 
     # A sample is "empty" if its heatmap is essentially all zeros
@@ -220,14 +204,13 @@ def filter_empty_samples(
         f"{len(final_indices)} total samples"
     )
 
-    return images[final_indices], heatmaps[final_indices]
+    return images[final_indices], heatmaps[final_indices], final_indices
 
 
-# --- Run it ---
 if __name__ == "__main__":
     paths = collect_all_datasets(
         configs=DATASET_CONFIGS,
-        output_dir="datasets",
+        output_dir="datasets_2agents",
         seed=42,
         overwrite=True,
     )
