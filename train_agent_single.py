@@ -211,7 +211,7 @@ class RewardShapingWrapper(BaseWrapper):
         # Shooting while clearly off-target is discouraged.  Aligned shots do
         # not receive a dense bonus: the (now preserved) sparse kill reward is
         # the incentive to fire, which avoids rewarding endless button spam.
-        if int(action) == 4 and best_aim_quality < 0.90:
+        if action is not None and int(action) == 4 and best_aim_quality < 0.90:
             reward -= 0.05
             if explain:
                 print(

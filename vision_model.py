@@ -255,9 +255,12 @@ def load_vision_model(checkpoint_path):
 def predict_heatmap(model, image):
     device = next(model.parameters()).device
     with torch.inference_mode():
-        with torch.autocast(device_type=device.type, dtype=torch.float16 if device.type == "cuda" else torch.bfloat16):
-            input_tensor = torch.from_numpy(image).unsqueeze(0).unsqueeze(0).float().to(device)
-            return model(input_tensor)
+        # Keep detector inference in FP32 because reduced-precision
+        # experiments produced unreliable heatmaps.
+        input_tensor = (
+            torch.from_numpy(image).unsqueeze(0).unsqueeze(0).float().to(device)
+        )
+        return model(input_tensor)
 
 def extract_player_state(env, agent_id, agents=1):
     for archer in env.unwrapped.archer_list:

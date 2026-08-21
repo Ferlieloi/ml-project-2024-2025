@@ -124,7 +124,7 @@ class CustomWrapper(BaseWrapper):
 
             with self._timed("observe_build_features"):
                 zombie_features = build_features(centers, heading_x, heading_y)
-                wall_features = self.get_wall_distances()
+                wall_features = self.get_wall_distances(agent)
                 return np.concatenate(
                     (
                         wall_features,
@@ -132,13 +132,22 @@ class CustomWrapper(BaseWrapper):
                     )
                 ).astype(np.float32)
 
-    def get_wall_distances(self):
+    def get_wall_distances(self, agent):
         archers = list(self.unwrapped.archer_list)
 
         if not archers:
             return np.zeros(4, dtype=np.float32)
 
-        archer = archers[0]
+        archer = next(
+            (
+                candidate
+                for candidate in archers
+                if getattr(candidate, "agent_name", None) == agent
+            ),
+            None,
+        )
+        if archer is None:
+            return np.zeros(4, dtype=np.float32)
         x, y = archer.rect.center
         width = self.unwrapped.screen.get_width()
         height = self.unwrapped.screen.get_height()
@@ -173,7 +182,7 @@ class CustomPredictFunction:
         checkpoint_root = Path(
             os.environ.get(
                 "KAZ_CHECKPOINT_PATH",
-                os.path.join(current_dir, "dodge_new_finetune_001", "latest"),
+                os.path.join(current_dir, "attack_final_stage2", "best"),
             )
         ).resolve()
         nested_module_path = (
@@ -203,7 +212,9 @@ class CustomPredictFunction:
 
         # Deterministic sweep-search fallback, used whenever no zombie
         # is confidently detected on screen.
-        self.search_controller = HybridSearchController()
+        self.search_controllers = {
+            agent: HybridSearchController() for agent in env.possible_agents
+        }
 
     def __call__(self, observation, agent, *args, **kwargs):
         rl_module = self.modules["shared_policy"]
@@ -239,7 +250,7 @@ class CustomPredictFunction:
         # seen, and hands full control to the RL action once one is
         # confirmed (with a couple of steps of debounce in each
         # direction so detection flicker doesn't cause thrashing).
-        return self.search_controller.select_action(
+        return self.search_controllers[agent].select_action(
             search_state=search_state,
             zombie_detected=has_zombie,
             rl_action=rl_action,
