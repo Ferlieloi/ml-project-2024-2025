@@ -15,6 +15,7 @@ from pettingzoo.utils.env import AgentID, ObsType
 from ray.rllib.core.rl_module import MultiRLModule
 
 
+
 class CustomWrapper(BaseWrapper):
     """An example of a custom wrapper that flattens the symbolic vector state of the environment.
 

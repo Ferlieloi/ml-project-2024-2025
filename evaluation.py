@@ -20,6 +20,8 @@ from typing import Any, Callable, Dict, List, Optional
 import numpy as np
 import pygame
 
+import dodge_kaz
+
 from utils import create_environment
 
 logger = logging.getLogger("ml-project")
@@ -230,6 +232,17 @@ def main(argv=None) -> int:
         help="Append to output file instead of overwriting",
     )
     parser.add_argument("--id", "-i", help="Agent ID to include in the output")
+    parser.add_argument(
+        "--dodge-mode",
+        action="store_true",
+        help="Enable dodge mode in the environment",
+    )
+    parser.add_argument(
+        "--max-zombies",
+        type=int,
+        default=4,
+        help="Maximum number of zombies in the environment",
+    )
 
     args = parser.parse_args(argv)
     setup_logging(args.verbose, args.quiet)
@@ -271,7 +284,9 @@ def main(argv=None) -> int:
     env = create_environment(
         num_agents=args.agents,
         render_mode=render_mode,
+        train_mode="dodge" if args.dodge_mode else "attack",
         **env_settings,
+        max_zombies=args.max_zombies,
     )
     env = CustomWrapper(env)
 

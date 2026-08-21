@@ -7,34 +7,38 @@ from pettingzoo.utils import BaseWrapper
 import numpy as np
 from tqdm import tqdm
 
+import dodge_kaz
+
 logger = logging.getLogger("ml-project")
 
 
-def sprite_to_image_points(archer_center, zombie_centers, crop_size=512, resize_dim=(40,40)):
+def sprite_to_image_points(archer_center, zombie_centers, crop_size=512, resize_dim=(40,40)): 
     W, H = resize_dim
-    half = crop_size / 2.0
-    mapped = []
-    ax, ay = archer_center.rect.topleft
+    half = crop_size / 2.0 
+    mapped = [] 
+    ax, ay = archer_center.rect.topleft 
+    for (zx, zy) in zombie_centers: 
+        dx = zx - ax 
+        dy = zy - ay 
+        # discard off-screen 
+        if abs(dx) > half or abs(dy) > half: 
+            continue 
 
-    for (zx, zy) in zombie_centers:
+        # map to crop pixels (origin top-left) 
+        x_crop = dx + half 
+        y_crop = dy + half 
+
+        # scale to resized image 
+        x_img = x_crop * (W / crop_size) 
+        y_img = y_crop * (H / crop_size) 
+        mapped.append((x_img, y_img)) 
+
+    for i, (zx, zy) in enumerate(zombie_centers):
         dx = zx - ax
         dy = zy - ay
 
-        # discard off-screen
-        if abs(dx) > half or abs(dy) > half:
-            continue
-
-        # map to crop pixels (origin top-left)
-        x_crop = dx + half
-        y_crop = dy + half
-
-        # scale to resized image
-        x_img = x_crop * (W / crop_size)
-        y_img = y_crop * (H / crop_size)
-
-        mapped.append((x_img, y_img))
-
-    return mapped 
+        visible = abs(dx) <= 256 and abs(dy) <= 256
+    return mapped
 
 def create_environment(
     num_agents: int = 1,
@@ -44,6 +48,7 @@ def create_environment(
     visual_observation: bool = False,
     frame_stack: Optional[int] = None,
     resize_dim: Optional[tuple[int, int]] = None,
+    train_mode: str = "dodge"
 ) -> BaseWrapper:
     """
     Create a configured KAZ environment.
@@ -56,7 +61,7 @@ def create_environment(
         visual_observation: Whether to use pixel observations
         frame_stack: Number of frames to stack (None for no stacking)
         resize_dim: Tuple (width, height) to resize visual observations
-
+        train_mode: Training mode ("dodge" or "attack") to determine environment behavior
     Returns:
         A configured PettingZoo environment
     """
@@ -67,14 +72,24 @@ def create_environment(
         )
 
     # Create base environment
-    env = knights_archers_zombies_v10.env(
-        max_cycles=max_cycles,
-        num_archers=num_agents,
-        num_knights=0,  # Disable knights for archer-only scenario
-        max_zombies=max_zombies,
-        vector_state=not visual_observation,
-        render_mode=render_mode,
-    )
+    if train_mode == "dodge":
+        env = dodge_kaz.env(
+            max_cycles=max_cycles,
+            num_archers=num_agents,
+            num_knights=0,
+            max_zombies=max_zombies,
+            vector_state=not visual_observation,
+            render_mode=render_mode,
+        )
+    else:
+        env = knights_archers_zombies_v10.env(
+            max_cycles=max_cycles,
+            num_archers=num_agents,
+            num_knights=0,  # Disable knights for archer-only scenario
+            max_zombies=max_zombies,
+            vector_state=not visual_observation,
+            render_mode=render_mode,
+        )
 
     # Handle agent termination
     env = ss.black_death_v3(env)

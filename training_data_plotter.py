@@ -47,7 +47,7 @@ def plot_model_predictions(model, checkpoint_path, data_path, distortion_level=0
 
     print(f"\nDistortion level: {distortion_level}")
 
-    detector = ZombieBoundingBoxModel(checkpoint_path=checkpoint_path)
+    detector = ZombieBoundingBoxModel(checkpoint_path=checkpoint_path, use_onnx=True)
 
     while offset < total_samples:
 
@@ -141,7 +141,7 @@ def evaluate_bboxes_vs_centers(model, checkpoint_path, data_path, device=None, n
         print(f"Using device: {device}")
 
     try:
-        detector = ZombieBoundingBoxModel(checkpoint_path=checkpoint_path)
+        detector = ZombieBoundingBoxModel(checkpoint_path=checkpoint_path, use_onnx=True)
     except Exception:
         detector = ZombieBoundingBoxModel()
 
