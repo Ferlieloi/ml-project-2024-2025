@@ -1,7 +1,8 @@
-*.py
 *.pyc
 *.pkl
 *.json
 *.pt
 *.npz
 *.log
+.ray_tmp/
+.ray_results/

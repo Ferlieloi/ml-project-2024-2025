@@ -16,7 +16,10 @@ def sprite_to_image_points(archer_center, zombie_centers, crop_size=512, resize_
     W, H = resize_dim
     half = crop_size / 2.0 
     mapped = [] 
-    ax, ay = archer_center.rect.topleft 
+    # Visual observations are cropped around the archer's centre.  Using the
+    # top-left corner introduced a systematic offset between ground-truth
+    # training features and vision features at evaluation time.
+    ax, ay = archer_center.rect.center
     for (zx, zy) in zombie_centers: 
         dx = zx - ax 
         dy = zy - ay 
@@ -33,11 +36,6 @@ def sprite_to_image_points(archer_center, zombie_centers, crop_size=512, resize_
         y_img = y_crop * (H / crop_size) 
         mapped.append((x_img, y_img)) 
 
-    for i, (zx, zy) in enumerate(zombie_centers):
-        dx = zx - ax
-        dy = zy - ay
-
-        visible = abs(dx) <= 256 and abs(dy) <= 256
     return mapped
 
 def create_environment(

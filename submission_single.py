@@ -31,7 +31,7 @@ ENV_SETTINGS = {
 
 
 class CustomWrapper(BaseWrapper):
-    """Build a compact 14-dimensional observation from vision-based zombie detections."""
+    """Build a compact 18-dimensional observation from vision-based detections."""
 
     IMG_SIZE = 64
 
@@ -76,7 +76,7 @@ class CustomWrapper(BaseWrapper):
         return gymnasium.spaces.Box(
             low=-1,
             high=1,
-            shape=(19,),
+            shape=(18,),
             dtype=np.float32,
         )
 
@@ -125,16 +125,10 @@ class CustomWrapper(BaseWrapper):
             with self._timed("observe_build_features"):
                 zombie_features = build_features(centers, heading_x, heading_y)
                 wall_features = self.get_wall_distances()
-                combat_mode = np.array(
-                    [1.0 if len(centers) > 0 else 0.0],
-                    dtype=np.float32,
-                )
-
                 return np.concatenate(
                     (
                         wall_features,
                         zombie_features,
-                        combat_mode,
                     )
                 ).astype(np.float32)
 
@@ -176,20 +170,36 @@ class CustomPredictFunction:
 
     def __init__(self, env: gymnasium.Env):
         current_dir = os.path.dirname(os.path.abspath(__file__))
-        checkpoint_path = os.path.join(
-            current_dir,
-            "dodge_new_finetune_001",
-            "latest",
-            "learner_group",
-            "learner",
-            "rl_module",
+        checkpoint_root = Path(
+            os.environ.get(
+                "KAZ_CHECKPOINT_PATH",
+                os.path.join(current_dir, "dodge_new_finetune_001", "latest"),
+            )
+        ).resolve()
+        nested_module_path = (
+            checkpoint_root / "learner_group" / "learner" / "rl_module"
         )
-        if not os.path.exists(checkpoint_path):
+        checkpoint_path = (
+            nested_module_path if nested_module_path.exists() else checkpoint_root
+        )
+        if not checkpoint_path.exists():
             raise FileNotFoundError(
                 f"Could not find the RLlib checkpoint at {checkpoint_path}"
             )
 
         self.modules = MultiRLModule.from_checkpoint(checkpoint_path)
+        rl_module = self.modules["shared_policy"]
+        first_weight = next(
+            value
+            for name, value in rl_module.state_dict().items()
+            if name.endswith("weight") and value.ndim == 2
+        )
+        if int(first_weight.shape[1]) != 18:
+            raise ValueError(
+                f"Checkpoint expects {int(first_weight.shape[1])} observation "
+                "features, but the current wrapper emits 18. Select a compatible "
+                "checkpoint with KAZ_CHECKPOINT_PATH."
+            )
 
         # Deterministic sweep-search fallback, used whenever no zombie
         # is confidently detected on screen.
@@ -215,10 +225,14 @@ class CustomPredictFunction:
         with torch.no_grad():
             fwd_outputs = rl_module.forward_inference(fwd_ins)
 
-        action_dist_class = rl_module.get_inference_action_dist_cls()
-        action_dist = action_dist_class.from_logits(fwd_outputs["action_dist_inputs"])
-
-        rl_action = int(action_dist.sample()[0].cpu().numpy())
+        # Evaluation should be reproducible.  PPO's categorical mode is the
+        # argmax action; sampling here made checkpoint comparisons noisy.
+        rl_action = int(
+            torch.argmax(fwd_outputs["action_dist_inputs"], dim=-1)[0]
+            .detach()
+            .cpu()
+            .item()
+        )
 
         # HybridSearchController owns the switching logic: it runs the
         # deterministic sweep search while no zombie is confidently
