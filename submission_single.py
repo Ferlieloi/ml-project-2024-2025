@@ -1,26 +1,18 @@
 import os
 from pathlib import Path
 
-from typing import Callable
-import time
-from attrs import inspect
 import gymnasium
 import numpy as np
 import torch
-from gymnasium import spaces
 from pettingzoo.utils import BaseWrapper
-from pettingzoo.utils.env import AgentID, ObsType
-from ray.rllib.core.rl_module import MultiRLModule
+from pettingzoo.utils.env import AgentID
 
 from bounding_box_model import ZombieBoundingBoxModel
-from timer import Timer
 from vision_model import extract_player_state
-from zombie_features import build_features, detect_zombies
+from zombie_features import build_features
 from ray.rllib.core.rl_module import MultiRLModule
 
-# Adjust this import to match the actual filename you saved the
-# HybridSearchController code under (e.g. `from sweep_search import ...`).
-from sweep_search import HybridSearchController
+from sweep_search import LEFT, RIGHT, HybridSearchController, SearchConfig
 
 ENV_SETTINGS = {
     "visual_observation": True,  # Set to True if using visual observations
@@ -28,6 +20,61 @@ ENV_SETTINGS = {
     "frame_stack": 1,  # Number of frames to stack (None for no stacking)
     "resize_dim": (64, 64),  # Tuple (width, height) to resize visual observations
 }
+
+BASE_DIR = Path(__file__).resolve().parent
+
+
+def _env_flag(name: str, default: bool) -> bool:
+    value = os.environ.get(name)
+    if value is None:
+        return default
+    return value.strip().lower() not in {"0", "false", "no", "off"}
+
+
+def _resolve_vision_checkpoint() -> Path:
+    """Find detector weights relative to this submission on any machine."""
+    configured = os.environ.get("KAZ_VISION_MODEL_PATH")
+    candidates = [
+        Path(configured).expanduser() if configured else None,
+        BASE_DIR / "models" / "low_res_few_zombies_phase5_STN_True.pt",
+        BASE_DIR / "low_res_few_zombies_phase5_STN_True.pt",
+        BASE_DIR / "models_2agents" / "low_res_few_zombies_phase5_STN_True.pt",
+    ]
+    for candidate in candidates:
+        if candidate is not None and candidate.is_file():
+            return candidate.resolve()
+    checked = "\n  - ".join(str(path) for path in candidates if path is not None)
+    raise FileNotFoundError(f"Could not find the zombie detector. Checked:\n  - {checked}")
+
+
+def _as_module_checkpoint(path: Path) -> Path | None:
+    """Accept an RLlib algorithm root or a direct MultiRLModule checkpoint."""
+    path = path.resolve()
+    nested = path / "learner_group" / "learner" / "rl_module"
+    if nested.is_dir():
+        return nested
+    if (path / "metadata.json").is_file() and (path / "shared_policy").is_dir():
+        return path
+    return None
+
+
+def _resolve_policy_checkpoint() -> Path:
+    configured = os.environ.get("KAZ_CHECKPOINT_PATH")
+    candidates = [
+        Path(configured).expanduser() if configured else None,
+        BASE_DIR / "models" / "final_rl_module",
+        BASE_DIR / "final_rl_module",
+        BASE_DIR / "attack_final_stage2" / "best",
+        BASE_DIR / "best",
+    ]
+    for candidate in candidates:
+        if candidate is None or not candidate.exists():
+            continue
+        resolved = _as_module_checkpoint(candidate)
+        if resolved is not None:
+            return resolved
+    checked = "\n  - ".join(str(path) for path in candidates if path is not None)
+    raise FileNotFoundError(f"Could not find the RL policy checkpoint. Checked:\n  - {checked}")
 
 
 class CustomWrapper(BaseWrapper):
@@ -41,15 +88,19 @@ class CustomWrapper(BaseWrapper):
         timer=None,
         timer_label="single_agent_wrapper",
         timer_summary_every=500,
+        heatmap_threshold=None,
     ):
         super().__init__(env)
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        current_dir = os.path.dirname(os.path.abspath(__file__))
-        checkpoint_path = os.path.join(
-            current_dir, "models", "low_res_few_zombies_phase5_STN_True.pt"
-        )
+        if heatmap_threshold is None:
+            heatmap_threshold = float(
+                os.environ.get("KAZ_HEATMAP_THRESHOLD", "0.45")
+            )
         self.bbox_model = ZombieBoundingBoxModel(
-            checkpoint_path=checkpoint_path, device=self.device, use_onnx=False
+            checkpoint_path=_resolve_vision_checkpoint(),
+            device=self.device,
+            use_onnx=False,
+            heatmap_threshold=float(heatmap_threshold),
         )
         if not self.bbox_model.use_onnx:
             self.bbox_model.model.eval()
@@ -58,6 +109,7 @@ class CustomWrapper(BaseWrapper):
         self.timer = timer
         self.timer_label = timer_label
         self.timer_summary_every = max(1, int(timer_summary_every))
+        self.episode_index = 0
 
     def _timed(self, name):
         if self.timer is None:
@@ -82,6 +134,7 @@ class CustomWrapper(BaseWrapper):
 
     def reset(self, seed=None, options=None):
         with self._timed("reset"):
+            self.episode_index += 1
             return super().reset(seed=seed, options=options)
 
     def step(self, action):
@@ -177,25 +230,19 @@ def zombie_detected(obs) -> bool:
 class CustomPredictFunction:
     """Function to use to load the trained model and predict the action"""
 
-    def __init__(self, env: gymnasium.Env):
-        current_dir = os.path.dirname(os.path.abspath(__file__))
-        checkpoint_root = Path(
-            os.environ.get(
-                "KAZ_CHECKPOINT_PATH",
-                os.path.join(current_dir, "attack_final_stage2", "best"),
-            )
-        ).resolve()
-        nested_module_path = (
-            checkpoint_root / "learner_group" / "learner" / "rl_module"
-        )
-        checkpoint_path = (
-            nested_module_path if nested_module_path.exists() else checkpoint_root
-        )
-        if not checkpoint_path.exists():
-            raise FileNotFoundError(
-                f"Could not find the RLlib checkpoint at {checkpoint_path}"
-            )
-
+    def __init__(
+        self,
+        env: gymnasium.Env,
+        checkpoint_path=None,
+        split_sweep=None,
+        reset_sweep_each_episode=None,
+    ):
+        if checkpoint_path is None:
+            checkpoint_path = _resolve_policy_checkpoint()
+        else:
+            checkpoint_path = _as_module_checkpoint(Path(checkpoint_path))
+            if checkpoint_path is None:
+                raise FileNotFoundError("Invalid RL policy checkpoint")
         self.modules = MultiRLModule.from_checkpoint(checkpoint_path)
         rl_module = self.modules["shared_policy"]
         first_weight = next(
@@ -212,11 +259,32 @@ class CustomPredictFunction:
 
         # Deterministic sweep-search fallback, used whenever no zombie
         # is confidently detected on screen.
-        self.search_controllers = {
-            agent: HybridSearchController() for agent in env.possible_agents
-        }
+        possible_agents = list(env.possible_agents)
+        if split_sweep is None:
+            split_sweep = _env_flag("KAZ_SPLIT_SWEEP", True)
+        use_split_sweep = len(possible_agents) > 1 and bool(split_sweep)
+        self.search_controllers = {}
+        for index, agent in enumerate(possible_agents):
+            if use_split_sweep:
+                initial_direction = LEFT if index % 2 == 0 else RIGHT
+                config = SearchConfig(initial_search_direction=initial_direction)
+            else:
+                config = SearchConfig()
+            self.search_controllers[agent] = HybridSearchController(config=config)
+
+        self.env = env
+        self._episode_index = getattr(env, "episode_index", None)
+        if reset_sweep_each_episode is None:
+            reset_sweep_each_episode = _env_flag("KAZ_RESET_SWEEP", True)
+        self.reset_sweep_each_episode = bool(reset_sweep_each_episode)
 
     def __call__(self, observation, agent, *args, **kwargs):
+        episode_index = getattr(self.env, "episode_index", None)
+        if self.reset_sweep_each_episode and episode_index != self._episode_index:
+            for controller in self.search_controllers.values():
+                controller.reset()
+            self._episode_index = episode_index
+
         rl_module = self.modules["shared_policy"]
 
         obs = np.asarray(observation, dtype=np.float32)

@@ -800,5 +800,6 @@ if __name__ == "__main__":
         max_zombies=args.max_zombies,
         train_stage=args.train_stage,
         max_cycles=args.max_cycles,
+        output_path=args.output,
     )
     print(f"Finished training at {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")

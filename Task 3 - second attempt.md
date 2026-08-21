@@ -83,15 +83,16 @@ All rows below use unseen episode seeds generated from master seed 4242 and the 
 | Rotate-and-shoot heuristic | Pixels | 3 | 50 | 4.86 | 270.0 |
 | Stage 1b combat policy | Ground truth | 1 | 30 | 5.30 | 685.1 |
 | Stage 1b combat policy | Vision, FP32 | 3 | 10 | 2.40 | 195.8 |
-| Final stage 2 policy | Ground truth | 3 | 30 | 5.93 | 323.9 |
-| Final stage 2 policy | Vision, FP32 | 3 | 20 | 2.45 | 206.6 |
-| Final stage 2, two archers | Vision, FP32 | 3 | 10 | 6.20 total | 571.6 |
+| Stage 2 `best` control diagnostic | Ground truth | 3 | 30 | 5.93 | 323.9 |
+| Final single submission, stage 2 `latest` | Vision, FP32 | 3 | 30 | 3.83 | 252.7 |
+| Final single, second seed set | Vision, FP32 | 3 | 20 | 3.00 | 219.6 |
+| Final multi submission, stage 2 `best` | Vision, FP32 | 3 | 10 | 6.20 total | 571.6 |
 
-The ground-truth result shows that the learned policy can aim and shoot once reliable target features are present. Earlier dodge-only checkpoints scored 0 in short attack evaluations, whereas the final policy averages 5.93 with three zombies. End-to-end visual performance is lower and did not yet beat the rotate-and-shoot heuristic. This gap is consistent with missed or unstable detections changing both the target coordinates and the switch between sweep and PPO.
+The ground-truth result shows that the learned policy can aim and shoot once reliable target features are present. Earlier dodge-only checkpoints scored 0 in short attack evaluations, whereas the best control checkpoint averages 5.93 with three zombies. The final single-agent checkpoint averaged 3.50 across the two visual validation sets (50 episodes total). A final ten-episode package smoke test scored 4.90, but the larger validation shows that it does not consistently beat the rotate-and-shoot heuristic. This gap is consistent with missed or unstable detections changing both the target coordinates and the switch between sweep and PPO.
 
 In the two-archer smoke test, the shared policy scored 3.30 and 2.90 per archer. This verifies that the multi-agent wrapper and shared checkpoint execute, but it is not evidence of learned cooperation because training focused on one archer.
 
-The learning statistics also show why evaluation must be separated from shaping. Stage 1b shaped return rose from 7.48 at iteration 0 to a peak of 124.24, with a mean of 68.23 over its last ten iterations. After increasing to three zombies, stage 2 started at 30.14, peaked at 88.60, ended at 68.42 and averaged 49.41 over its last ten iterations. Nevertheless, visual evaluation changed only from 2.40 to 2.45, locating the remaining error primarily in perception and feature transfer rather than PPO optimisation.
+The learning statistics also show why evaluation must be separated from shaping. Stage 1b shaped return rose from 7.48 at iteration 0 to a peak of 124.24, with a mean of 68.23 over its last ten iterations. After increasing to three zombies, stage 2 started at 30.14, peaked at 88.60, ended at 68.42 and averaged 49.41 over its last ten iterations. A final 20-iteration, four-zombie fine-tune ended at a shaped return of 64.09, but was rejected because official visual evaluation became worse for two- and four-zombie games. Checkpoints and hyperparameters were therefore selected using the project evaluator rather than shaped training return.
 
 ## Late failure analysis and conclusions
 
@@ -113,7 +114,7 @@ Final stage-2 PPO settings:
 - PPO clip 0.20;
 - entropy coefficient 0.003.
 
-Stage 1b used train batch size 4096, learning rate 3e-4 and entropy coefficient 0.005. Training starts from `attack_final_stage1b/best` and writes `attack_final_stage2/best` and `attack_final_stage2/latest`.
+Stage 1b used train batch size 4096, learning rate 3e-4 and entropy coefficient 0.005. Training starts from `attack_final_stage1b/best` and writes `attack_final_stage2/best` and `attack_final_stage2/latest`. Official evaluator tests selected `latest` for the single submission and `best` for the multi submission. Gameplay uses detector thresholds 0.45 and 0.65 respectively; the bounding-box-only submission also uses 0.65. The portable policy checkpoints are stored in `models/final_rl_module` and `models/final_rl_module_multi`.
 
 The relevant entry points are:
 

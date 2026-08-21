@@ -1,0 +1,13 @@
+pettingzoo[butterfly]
+torch
+torchvision
+matplotlib
+tqdm
+numpy
+pygame
+ray[rllib]
+SuperSuit
+dm_tree
+lz4
+gputil
+stable-baselines3

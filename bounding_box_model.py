@@ -293,7 +293,9 @@ class ZombieBoundingBoxModel:
 
         heatmap = self.predict_heatmap(image)
         centers = self.find_peak_centers(heatmap)
-        return self.centers_to_bounding_boxes(centers, heatmap.shape)
+        # PyTorch returns (N, C, H, W), while the optional ONNX path returns
+        # (H, W).  Bounding-box geometry only needs the final spatial axes.
+        return self.centers_to_bounding_boxes(centers, tuple(heatmap.shape[-2:]))
 
     def predict_zombies_timed(
         self, image: np.ndarray
